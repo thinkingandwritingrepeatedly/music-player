@@ -309,6 +309,277 @@ Audio.setAudioModeAsync({
 
 ---
 
+## 技术概念详解（零基础可读）
+
+如果你不是程序员，下面会用大白话解释这个项目用到的每一项技术是干什么的、为什么用它。
+
+### 1. 编程语言：为什么用 JavaScript 而不是 Java？
+
+**Android 应用有两种做法：**
+
+| 方式 | 语言 | 类比 |
+|------|------|------|
+| 原生开发 | Java / Kotlin | 用砖头一块一块盖房子，完全掌控，但慢 |
+| 跨平台框架 | JavaScript（React Native）| 用预制水泥板拼装，快，但有少量限制 |
+
+**Java/Kotlin 原生开发**是 Google 官方提供的方案。你需要手写 Android 系统提供的每一个能力：播放音频要写 `MediaPlayer` 类，后台运行要写 `Service`，界面要写 XML 布局文件。每一个功能都要写大量样板代码。一个简单的音乐播放器可能要写 30-50 个文件。
+
+**React Native**（简称 RN）是 Facebook 开源的框架，让你用 JavaScript 写代码，RN 在底层帮你翻译成 Android 原生控件。相当于你写一份代码，RN 负责跟 Android 系统打交道。
+
+**我们选 RN 的理由：**
+
+- 这个播放器功能比较简单（本地文件播放 + 列表管理），RN 完全覆盖
+- 开发效率高很多——添加一个功能可能就改几十行 JS，原生可能要改几百行 Java + XML
+- `expo-av` 这个库已经把 Android 音频播放的复杂细节封装好了，背后调的就是 Android 的 MediaPlayer
+- 以后如果想出 iOS 版，代码几乎不用改
+
+### 2. Expo 是什么？
+
+**Expo** 是 React Native 的一个"套件"。你可以理解为：
+
+> React Native = 汽车底盘和发动机（核心框架）
+> Expo = 装好空调、音响、导航的整车（一键启动，不用自己折腾配置）
+
+Expo 提供了大量现成的功能模块（叫"插件"）：
+
+| 插件 | 本项目中的用途 |
+|------|---------------|
+| `expo-av` | 播放音频文件 |
+| `expo-document-picker` | 弹出系统文件选择器，让用户选歌 |
+| `expo-file-system` | 复制文件到应用缓存目录 |
+
+这些功能如果不用 Expo 而用纯 React Native 实现，每个都需要写大量原生代码。Expo 让你一个命令就搞定。
+
+### 3. 项目的"层"是怎么工作的
+
+可以把这个应用分为四层来理解：
+
+```
+┌─────────────────────────────────┐
+│  UI 层（用户看到的东西）          │  HomeScreen / PlayerBar / TrackItem
+│  用 JSX 写的                      │
+├─────────────────────────────────┤
+│  状态层（数据和对数据的操作）     │  AudioContext
+│  用 React Context / Hooks 写的   │
+├─────────────────────────────────┤
+│  Expo 层（调用手机功能）          │  expo-av / expo-document-picker
+│  写 JS，Expo 负责对接原生        │
+├─────────────────────────────────┤
+│  Android 底层（操作系统）         │  MediaPlayer / ContentResolver
+│  Java/Kotlin，系统自带           │
+└─────────────────────────────────┘
+```
+
+普通的功能调用链路：
+
+1. 用户点"播放"按钮 → UI 层触发事件
+2. 事件调用状态层 `togglePlayPause()` 方法
+3. 方法调用 Expo 的 `sound.pauseAsync()` 或 `sound.playAsync()`
+4. Expo 在底层调用 Android 的音频 API
+5. Android 系统控制硬件输出声音
+
+### 4. React 核心概念：组件
+
+在 React 里，界面被拆成一个一个的 **组件**，每个组件就是一个独立的小零件：
+
+| 本项目的组件 | 对应界面 |
+|-------------|---------|
+| `HomeScreen` | 整个主屏幕 |
+| `TrackItem` | 列表中的一行歌曲 |
+| `PlayerBar` | 底部播放控制条 |
+| `Slider` | 进度拖动条 |
+| `PlayingAnimation` | 正在播放的跳动动画 |
+
+每个组件本质上就是一个函数，函数返回"你想在屏幕上显示什么"：
+
+```js
+// 简化的例子
+function TrackItem(track) {
+  return (
+    <View>        {/* 一个容器，相当于 HTML 的 div */}
+      <Text>{track.name}</Text>   {/* 显示歌曲名 */}
+    </View>
+  );
+}
+```
+
+这有点像乐高积木——你把小零件拼在一起就组成了整个界面。
+
+### 5. React 核心概念：状态（State）
+
+**状态**就是组件内部会变化的数据。状态变了，界面自动刷新。
+
+比如播放按钮的逻辑：
+
+```js
+// isPlaying 就是一个状态
+const [isPlaying, setIsPlaying] = useState(false);
+
+// 当用户点击按钮时：
+setIsPlaying(true);   // 状态一改
+// → React 自动重新渲染这个按钮，文字从 ▶ 变成 ❚❚
+```
+
+不需要你手动去改 DOM 或者调 `findViewById().setText()`，改了状态 React 就把界面自动更新好了。
+
+### 6. React 核心概念：Context（上下文）
+
+正常情况，数据要从父组件一层一层往下传给子组件。但播放器里很多组件都需要知道"当前播到哪了"：
+
+- `PlayerBar` 需要显示歌名和时间
+- `TrackItem` 需要高亮当前歌曲
+- `HomeScreen` 需要知道要不要显示播放栏
+
+如果一层一层传，代码会很乱。**Context** 就像一个"全局广播站"：
+
+```js
+// AudioProvider 是广播站，它包裹了整个应用
+<AudioProvider>
+  <HomeScreen />
+</AudioProvider>
+
+// 任何组件都能直接用 useAudio() 接收广播
+const { isPlaying, position, currentTrack } = useAudio();
+```
+
+`AudioContext.js` 就是这个广播站的定义文件，它声明了"我提供哪些数据"和"提供哪些操作方法"。
+
+### 7. React 核心概念：Hook（钩子）
+
+Hook 是 React 的一种写法，让函数组件也能有状态和副作用。本项目用到的关键 Hook：
+
+| Hook | 一句话解释 |
+|------|-----------|
+| `useState` | 创建一个能自动触发界面刷新的变量 |
+| `useEffect` | "在某某事情发生之后，执行这段代码" |
+| `useRef` | 创建一个不会触发界面刷新的变量（性能更好） |
+| `useCallback` | 把函数缓存起来，避免每次渲染都创建新函数 |
+| `useContext` / `useAudio` | 从 Context 广播站取数据 |
+
+### 8. Ref 与过时闭包（本项目踩过的最关键的坑）
+
+这是一个稍微深入但非常重要的概念。
+
+**问题场景**：进度条 Slider 需要知道"用户手指拖到哪个位置了"。当你创建 PanResponder（手势处理器）时，你把 `onValueChange` 这个函数传进去了。但是 PanResponder 只在组件**第一次创建**时被初始化，后面就不再更新。
+
+如果你直接传了当时的 `onValueChange`，这个函数里用的 `duration` 就是第一次渲染时的值——很可能是 0。所以 `seekTo(0 * 0) = seekTo(0)`，无论你怎么拖，都跳不到正确位置。
+
+```js
+// ❌ 错误写法：onValueChange 被闭包永久锁定在初值
+const panResponder = PanResponder.create({
+  onPanResponderMove: () => onValueChange(x),  // onValueChange 永远是第一版的
+});
+
+// ✅ 正确写法：通过 ref 中转，随时拿最新值
+const onValueChangeRef = useRef(onValueChange);
+useEffect(() => {
+  onValueChangeRef.current = onValueChange;  // 每次渲染都更新 ref
+}, [onValueChange]);
+
+// 手势回调里从 ref 取，拿到的永远是当前的函数
+onPanResponderMove: () => onValueChangeRef.current(x),
+```
+
+`useRef` 就像一个盒子，盒子里的内容改了代码能读到最新值，但不会触发界面重渲染。这就是"Ref 同步模式"。
+
+AudioContext 里用同样的模式处理 `playlistRef` 和 `currentIndexRef`。
+
+### 9. Hermes：JS 引擎
+
+Android 上需要有一个"JS 引擎"来执行你的 JavaScript 代码。
+
+| 引擎 | 说明 |
+|------|------|
+| JavaScriptCore (JSC) | 旧方案，启动慢，占用内存大 |
+| **Hermes** | Facebook 专为 React Native 优化的引擎，启动快 30%，包体积小 40% |
+
+Hermes 不在运行时解释 JS，而是在编译阶段就把 JS 预编译成字节码（`index.android.bundle` 文件），这样打开应用时直接执行字节码，不需要解析源码。
+
+### 10. Metro：打包工具
+
+你写的代码分散在几十个 `.js` 文件中，而且用了 `import` 语句互相引用。**Metro** 的工作就是：
+
+1. 从 `App.js` 入口出发，追踪所有 `import` 语句
+2. 把所有用到的文件打包成一个巨大的 `.bundle` 文件
+3. 把这个 bundle 放进 APK 里
+
+`npx expo export:embed` 就是在跑 Metro 打包过程。
+
+### 11. Gradle：Android 构建工具
+
+Gradle 是 Android 官方的构建工具。它的作用是：
+
+1. 检查你声明了哪些依赖（比如 expo-av）
+2. 去 Maven 仓库下载这些依赖的 `.aar`/`.jar` 文件
+3. 把 Java/Kotlin 代码编译成 `.class` 字节码
+4. 再把字节码转成 `.dex` 格式（Android 虚拟机用的）
+5. 把所有东西（.dex + JS bundle + 图片资源 + 原生库）打包成一个 APK
+
+`android/build.gradle` 和 `android/app/build.gradle` 就是 Gradle 的配置文件。
+
+**关于阿里云镜像**：Maven 中央仓库的服务器在国外，国内下载可能很慢或连不上。项目配置了阿里云的 Maven 镜像（`maven.aliyun.com`），相当于在国内建了一个缓存站，下载依赖走国内网络。
+
+### 12. AsyncStorage：持久化存储
+
+**AsyncStorage** 是 React Native 提供的一个简单的键值对存储，就像浏览器里的 `localStorage`：
+
+```js
+// 存
+AsyncStorage.setItem('@simple_music_playlist', JSON.stringify(playlist));
+
+// 取
+const saved = await AsyncStorage.getItem('@simple_music_playlist');
+const playlist = JSON.parse(saved);
+```
+
+它的底层在 Android 上用的是 SQLite。本项目只用它存一个东西：播放列表。应用启动时读出来恢复列表，用户加歌/删歌时写回去。
+
+### 13. PanResponder：手势处理
+
+Android 原生的手势处理叫 `OnTouchListener`，处理 `ACTION_DOWN`/`ACTION_MOVE`/`ACTION_UP` 事件。React Native 的 **PanResponder** 是对这套底层机制的封装：
+
+```js
+PanResponder.create({
+  onStartShouldSetPanResponder: () => true,      // 手指落下，我要处理
+  onMoveShouldSetPanResponder: () => true,       // 手指移动，我继续处理
+  onPanResponderGrant: (evt) => { /* 按下 */ },
+  onPanResponderMove: (evt) => { /* 拖动 */ },
+});
+```
+
+本项目用 PanResponder 实现了自定义滑块——用户手指触摸到轨道时，把触摸的 X 坐标换算成 0-1 之间的比例值，再乘以总时长得到目标位置。
+
+### 14. npm 与 package.json
+
+**npm**（Node Package Manager）是 JavaScript 的包管理器，相当于 Android 的 Gradle 依赖管理。`package.json` 文件记录了项目依赖的所有第三方库：
+
+```json
+{
+  "dependencies": {
+    "expo": "~52.0.0",
+    "expo-av": "~15.0.0",
+    "expo-document-picker": "~13.0.0"
+  }
+}
+```
+
+执行 `npm install` 时，npm 去 npm 仓库下载所有这些包到 `node_modules/` 目录。这些包的代码就是我们项目的基础设施。
+
+### 15. 技术选型总结
+
+| 问题 | 选了什么 | 为什么 |
+|------|---------|--------|
+| 编程语言 | JavaScript | React Native 生态，开发效率高 |
+| 应用框架 | React Native 0.76 + Expo SDK 52 | 最新稳定版，Expo 提供了大量开箱即用的功能 |
+| 音频播放 | expo-av | 封装了 Android MediaPlayer，支持后台播放 |
+| 文件选择 | expo-document-picker | 封装了 Android SAF，支持多选 |
+| 数据存储 | AsyncStorage | 轻量级键值存储，适合存播放列表 |
+| JS 引擎 | Hermes | 启动快，包体积小 |
+| 构建工具 | Gradle + Metro | Android 官方 + RN 官方 |
+| 测试 | Jest + RNTL | React Native 社区标准测试方案 |
+
+---
+
 ## 开发命令
 
 ```bash
